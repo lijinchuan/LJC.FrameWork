@@ -848,7 +848,10 @@ namespace LJC.FrameWork.SOA
                                || name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)
                                || name.Equals("Server", StringComparison.OrdinalIgnoreCase)
                                || name.Equals("Date", StringComparison.OrdinalIgnoreCase)
-                               || name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                               || name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
+                               || name.Equals("Connection", StringComparison.OrdinalIgnoreCase)
+                               || name.Equals("Keep-Alive", StringComparison.OrdinalIgnoreCase)
+                               || name.Equals("Proxy-Connection", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
@@ -1019,7 +1022,10 @@ namespace LJC.FrameWork.SOA
                     || name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)
                     || name.Equals("Server", StringComparison.OrdinalIgnoreCase)
                     || name.Equals("Date", StringComparison.OrdinalIgnoreCase)
-                    || name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                    || name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("Connection", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("Keep-Alive", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("Proxy-Connection", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }

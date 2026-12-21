@@ -285,7 +285,14 @@ namespace LJC.FrameWork.Net.HTTP.Server
             HttpRequest oldreq = data.req;
             data.req = new HttpRequest(); // Once processed, the connection will be used for a new request
             data.req.Session = oldreq.Session; // ... but session is persisted
-            data.req.From = ((IPEndPoint)ci.Socket.RemoteEndPoint).Address;
+            try
+            {
+                data.req.From = ((IPEndPoint)ci.Socket.RemoteEndPoint).Address;
+            }
+            catch
+            {
+                data.req.From = oldreq.From;
+            }
         }
 
         void ClientReadBytes(ClientInfo ci, byte[] bytes, int len)
@@ -416,9 +423,16 @@ namespace LJC.FrameWork.Net.HTTP.Server
                 //如果handler.Process返回成功，则直接退出循环
                 if (handler.Process(this, req, resp))
                 {
-                    //SendResponse(ci, req, resp, resp.ReturnCode != 200);
-                    SendResponse(ci, req, resp, resp.ReturnCode != 200);
-                    return resp.ReturnCode != 200;
+                    if (resp.StreamWriter != null)
+                    {
+                        //流式响应：响应码可能在回调中才确定，这里不能用响应码决定连接状态，
+                        //否则同步回调(如404/500)会让连接被标记为Closed，导致浏览器复用该连接时请求被丢弃
+                        SendResponse(ci, req, resp, false);
+                        return false;
+                    }
+                    bool close = resp.ReturnCode != 200;
+                    SendResponse(ci, req, resp, close);
+                    return close;
                 }
             }
             return true;
@@ -671,6 +685,8 @@ namespace LJC.FrameWork.Net.HTTP.Server
             // Streamed response support: if handler set resp.StreamWriter, use chunked transfer
             if (resp.StreamWriter != null)
             {
+                bool closeConn = false;
+                bool noBodyResponse = false;
                 ByteBuilder bbHeader = new ByteBuilder();
                 bbHeader.Add(en.GetBytes("HTTP/1.1 " + resp.ReturnCode + " " + Responses[resp.ReturnCode] +
                         "\r\nDate: " + DateTime.Now.ToUniversalTime().ToString("R") +
@@ -753,13 +769,18 @@ namespace LJC.FrameWork.Net.HTTP.Server
                                     catch { }
 
                                     // rebuild header bytes now with merged headers
+                                    closeConn = resp.ReturnCode != 200;
+                                    noBodyResponse = resp.ReturnCode == 204 || resp.ReturnCode == 304 || (resp.ReturnCode >= 100 && resp.ReturnCode < 200);
                                     ByteBuilder bbSendHeader = new ByteBuilder();
                                     bbSendHeader.Add(en.GetBytes("HTTP/1.1 " + resp.ReturnCode + " " + Responses[resp.ReturnCode] +
                                             "\r\nDate: " + DateTime.Now.ToUniversalTime().ToString("R") +
                                             "\r\nServer: MyWebHost/1.0" +
-                                            "\r\nConnection: " + (close ? "close" : "Keep-Alive")));
+                                            "\r\nConnection: " + (closeConn ? "close" : "Keep-Alive")));
 
-                                    bbSendHeader.Add(en.GetBytes("\r\nTransfer-Encoding: chunked"));
+                                    if (!noBodyResponse)
+                                    {
+                                        bbSendHeader.Add(en.GetBytes("\r\nTransfer-Encoding: chunked"));
+                                    }
 
                                     if (resp.ContentType != null)
                                     {
@@ -809,22 +830,33 @@ namespace LJC.FrameWork.Net.HTTP.Server
                             }
                         }
 
-                        string hex = data.Length.ToString("x");
-                        ByteBuilder bch = new ByteBuilder();
-                        bch.Add(en.GetBytes(hex + "\r\n"));
-                        if (data.Length > 0) bch.Add(data);
-                        bch.Add(en.GetBytes("\r\n"));
+                        if (data.Length > 0 && !noBodyResponse)
+                        {
+                            string hex = data.Length.ToString("x");
+                            ByteBuilder bch = new ByteBuilder();
+                            bch.Add(en.GetBytes(hex + "\r\n"));
+                            bch.Add(data);
+                            bch.Add(en.GetBytes("\r\n"));
 
-                        ci.Send(bch.Read(0, bch.Length));
+                            ci.Send(bch.Read(0, bch.Length));
+                        }
 
                         if (isLast)
                         {
-                            ci.Send(en.GetBytes("0\r\n\r\n"));
-                            if (close)
+                            if (!noBodyResponse)
                             {
-                                try { ci.Close(); } catch { }
+                                ci.Send(en.GetBytes("0\r\n\r\n"));
                             }
                             try { ci.Clear(); } catch { }
+                            if (closeConn)
+                            {
+                                // 不能在这里直接 ci.Close()：此时socket上还有未完成的BeginReceive，
+                                // 立即Close会发RST导致浏览器报ERR_CONNECTION_RESET。
+                                // 已通过响应头告知Connection: close，这里半关闭发送方向(发FIN)，
+                                // 置为Closed不再处理后续请求，由对端关闭连接。
+                                ((ClientData)ci.Data).state = ClientState.Closed;
+                                try { ci.Socket.Shutdown(System.Net.Sockets.SocketShutdown.Send); } catch { }
+                            }
                         }
                     }
                     catch (Exception)
