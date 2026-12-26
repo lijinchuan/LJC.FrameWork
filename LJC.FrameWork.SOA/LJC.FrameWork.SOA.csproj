@@ -83,6 +83,8 @@
     <Compile Include="ESBServerConfigItem.cs" />
     <Compile Include="ESBService.cs" />
     <Compile Include="ESBServiceInfo.cs" />
+    <Compile Include="ISOABusService.cs" />
+    <Compile Include="SOABusService.cs" />
     <Compile Include="ESBServer.cs" />
     <Compile Include="ESBUdpClient.cs" />
     <Compile Include="ESBUDPService.cs" />
@@ -93,6 +95,11 @@
     <Compile Include="SimulateServer.cs" />
     <Compile Include="SimulateServerManager.cs" />
     <Compile Include="SOAException.cs" />
+    <Compile Include="SOABusContext.cs" />
+    <Compile Include="SOABusHelper.cs" />
+    <Compile Include="SOABusRequest.cs" />
+    <Compile Include="SOABusResponse.cs" />
+    <Compile Include="SOAContractAttribute.cs" />
     <Compile Include="SOAMessageType.cs" />
     <Compile Include="Contract\SOARequest.cs" />
     <Compile Include="Contract\SOAResponse.cs" />

@@ -29,5 +29,11 @@ namespace LJC.FrameWork.SOA
         AckTrunkRequest,
         AckTrunkResponse,
 
+        // 总线契约调用
+        DoSOABusRequest,
+        DoSOABusResponse,
+        DoSOABusTransferRequest,
+        DoSOABusTransferResponse,
+
     }
 }

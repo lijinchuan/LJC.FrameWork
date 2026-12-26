@@ -84,7 +84,7 @@ namespace LJC.FrameWork.SOA
             set;
         }
 
-        private string ServiceName
+        protected string ServiceName
         {
             get;
             set;
@@ -241,6 +241,51 @@ namespace LJC.FrameWork.SOA
                         request == null ? "0" : request.ClientTransactionID,
                         ServiceNo, request == null ? 0 : request.FundId), ex);
 
+                    return;
+                }
+            }
+            else if (message.IsMessage((int)SOAMessageType.DoSOABusTransferRequest))
+            {
+                SOABusRequest request = null;
+                try
+                {
+                    var responseMsg = new Message((int)SOAMessageType.DoSOABusTransferResponse);
+                    responseMsg.MessageHeader.TransactionID = message.MessageHeader.TransactionID;
+                    var responseBody = new SOABusResponse();
+                    request = message.GetMessageBody<SOABusRequest>();
+                    responseBody.ClientTransactionID = request.ClientTransactionID;
+                    responseBody.ClientId = request.ClientId;
+
+                    if (SocketApplicationEnvironment.TraceMessage)
+                    {
+                        LogHelper.Instance.Debug(string.Format("接收总线请求,请求号:{0},契约:{1},命令:{2}",
+                            request.ClientTransactionID, request.Contract, request.Command));
+                    }
+
+                    try
+                    {
+                        var result = ExecuteBusRequest(request, message.MessageHeader.CustomData);
+                        responseBody.Result = BuildResult(message.MessageHeader.CustomData, result);
+                        responseBody.IsSuccess = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        responseBody.IsSuccess = false;
+                        responseBody.ErrMsg = ex.Message;
+
+                        LogHelper.Instance.Error(string.Format("总线请求处理出错,请求号:{0},服务号:{1},契约:{2},命令:{3}",
+                            request.ClientTransactionID, ServiceNo, request.Contract, request.Command), ex);
+                    }
+
+                    responseBody.ResponseTime = DateTime.Now;
+                    responseMsg.SetMessageBody(responseBody);
+                    SendMessage(responseMsg);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.Instance.Error(string.Format("总线请求处理出错,请求号:{0},服务号:{1}",
+                        request == null ? "0" : request.ClientTransactionID, ServiceNo), ex);
                     return;
                 }
             }
@@ -1286,6 +1331,18 @@ namespace LJC.FrameWork.SOA
                 yield return response;
             }
         }
+
+        private object ExecuteBusRequest(SOABusRequest request, Dictionary<string, string> header)
+        {
+            var busService = this as ISOABusService;
+            if (busService == null)
+            {
+                throw new SOAException(string.Format("服务{0}未实现ISOABusService，不支持总线请求", ServiceNo));
+            }
+
+            return busService.ExecuteBusRequest(request, header);
+        }
+
 
         public virtual object DoResponse(int funcId, byte[] Param,string clientid,Dictionary<string,string> header)
         {

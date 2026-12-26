@@ -832,6 +832,175 @@ namespace LJC.FrameWork.SOA
             }
         }
 
+        private void SendBusResponse(Session session, string transactionId, bool isSuccess, string errMsg, byte[] result)
+        {
+            if (session == null)
+            {
+                return;
+            }
+
+            var msg = new Message((int)SOAMessageType.DoSOABusResponse);
+            msg.MessageHeader.TransactionID = transactionId;
+            msg.SetMessageBody(new SOABusResponse
+            {
+                IsSuccess = isSuccess,
+                ErrMsg = errMsg,
+                Result = result,
+                ResponseTime = DateTime.Now
+            });
+            session.SendMessage(msg);
+        }
+
+        internal void DoBusTransferRequest(Session session, string msgTransactionID, SOABusRequest request)
+        {
+            if (request == null)
+            {
+                SendBusResponse(session, msgTransactionID, false, "总线请求为空", null);
+                return;
+            }
+
+            //如果发送方会话是已注册服务，以会话注册的服务号为准覆盖请求中的值；
+            //未注册的客户端（如IMChat用户直接通过SOABusClient调用）保留请求中的调用者信息
+            ESBServiceInfo callerInfo = null;
+            if (session != null)
+            {
+                callerInfo = ServiceContainer.FirstOrDefault(p => p.Session != null && p.Session.SessionID == session.SessionID);
+            }
+
+            if (callerInfo != null)
+            {
+                request.CallerServiceNo = callerInfo.ServiceNo;
+                request.CallerServiceName = callerInfo.ServiceName ?? string.Empty;
+            }
+            else
+            {
+                if (request.CallerServiceNo < 0)
+                {
+                    request.CallerServiceNo = 0;
+                }
+                request.CallerServiceName = request.CallerServiceName ?? string.Empty;
+            }
+
+            request.ClientId = session?.SessionID;
+            request.ClientTransactionID = msgTransactionID;
+
+            if (request.ServiceNo <= 0)
+            {
+                SendBusResponse(session, msgTransactionID, false, "总线请求目标服务号无效", null);
+                return;
+            }
+
+            var serviceInfos = ServiceContainer.FindAll(p => p.ServiceNo.Equals(request.ServiceNo));
+            if (serviceInfos == null || serviceInfos.Count == 0)
+            {
+                SendBusResponse(session, msgTransactionID, false, string.Format("{0}服务未注册。", request.ServiceNo), null);
+                return;
+            }
+
+            var serviceInfo = serviceInfos.FirstOrDefault(p => p.Session != null && DateTime.Now.Subtract(p.Session.LastSessionTime).TotalSeconds <= 30)
+                ?? serviceInfos[0];
+
+            var subEntry = new ClientSessionEntry
+            {
+                TransactionId = msgTransactionID,
+                ServiceInfo = serviceInfo,
+                SessionCallback = session,
+                StartTime = DateTime.Now
+            };
+
+            ConatinerLock.EnterWriteLock();
+            try
+            {
+                ClientSessionList[msgTransactionID] = subEntry;
+            }
+            finally
+            {
+                ConatinerLock.ExitWriteLock();
+            }
+
+            var msg = new Message((int)SOAMessageType.DoSOABusTransferRequest);
+            msg.MessageHeader.TransactionID = msgTransactionID;
+            msg.SetMessageBody(request);
+
+            if (!serviceInfo.Session.SendMessage(msg))
+            {
+                ConatinerLock.EnterWriteLock();
+                try
+                {
+                    ClientSessionList.Remove(msgTransactionID);
+                }
+                finally
+                {
+                    ConatinerLock.ExitWriteLock();
+                }
+
+                SendBusResponse(session, msgTransactionID, false, "总线请求发送失败", null);
+            }
+        }
+
+        internal void DoBusTransferResponse(SOABusResponse response)
+        {
+            if (response == null)
+            {
+                return;
+            }
+
+            try
+            {
+                ClientSessionEntry entry = null;
+                ConatinerLock.EnterReadLock();
+                try
+                {
+                    ClientSessionList.TryGetValue(response.ClientTransactionID, out entry);
+                }
+                finally
+                {
+                    ConatinerLock.ExitReadLock();
+                }
+
+                if (entry == null)
+                {
+                    LogHelper.Instance.Error(string.Format("DoBusTransferResponse失败,请求序列号:{0}",
+                        response.ClientTransactionID));
+                    return;
+                }
+
+                ConatinerLock.EnterWriteLock();
+                try
+                {
+                    ClientSessionList.Remove(response.ClientTransactionID);
+                }
+                finally
+                {
+                    ConatinerLock.ExitWriteLock();
+                }
+
+                var msgRet = new Message((int)SOAMessageType.DoSOABusResponse);
+                msgRet.MessageHeader.TransactionID = response.ClientTransactionID;
+                msgRet.SetMessageBody(new SOABusResponse
+                {
+                    IsSuccess = response.IsSuccess,
+                    ErrMsg = response.ErrMsg,
+                    Result = response.Result,
+                    ResponseTime = DateTime.Now
+                });
+
+                if (entry.SessionCallback != null)
+                {
+                    entry.SessionCallback.SendMessage(msgRet);
+                }
+                else if (entry.WaitResult != null)
+                {
+                    entry.WaitResult.WaitResult = response.Result;
+                    entry.WaitResult.Set();
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Instance.Error("DoBusTransferResponse出错", ex);
+            }
+        }
+
         internal void DoTransferWebResponse(SOATransferWebResponse response)
         {
             var remClientId = true;
@@ -1590,6 +1759,18 @@ namespace LJC.FrameWork.SOA
                 var isSendAll = message.GetCustomData(Consts.CustomParam_SendAll) == "1";
                 var req = message.GetMessageBody<SOARequest>();
                 DoTransferRequest(session, message.MessageHeader.TransactionID, req, null, isSendAll);
+                return;
+            }
+            else if (message.IsMessage((int)SOAMessageType.DoSOABusRequest))
+            {
+                var req = message.GetMessageBody<SOABusRequest>();
+                DoBusTransferRequest(session, message.MessageHeader.TransactionID, req);
+                return;
+            }
+            else if (message.IsMessage((int)SOAMessageType.DoSOABusTransferResponse))
+            {
+                var resp = message.GetMessageBody<SOABusResponse>();
+                DoBusTransferResponse(resp);
                 return;
             }
             else if (message.IsMessage((int)SOAMessageType.DoSOATransferResponse))
